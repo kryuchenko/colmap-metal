@@ -55,7 +55,8 @@ bool FeatureMatchingOptions::UsesDescriptors() const {
 bool FeatureMatchingOptions::RequiresOpenGL() const {
   switch (type) {
     case FeatureMatcherType::SIFT_BRUTEFORCE: {
-#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
+#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED) || \
+    defined(COLMAP_METAL_ENABLED)
       return false;
 #else
       return use_gpu;
@@ -81,7 +82,7 @@ bool FeatureMatchingOptions::RequiresOpenGL() const {
 bool FeatureMatchingOptions::Check() const {
   if (use_gpu) {
     CHECK_OPTION_GT(CSVToVector<int>(gpu_index).size(), 0);
-#ifndef COLMAP_GPU_ENABLED
+#if !defined(COLMAP_GPU_ENABLED) && !defined(COLMAP_METAL_ENABLED)
     LOG(ERROR) << "Cannot use GPU feature matching without CUDA, HIP, or "
                   "OpenGL support. Consider setting use_gpu to false.";
     return false;
