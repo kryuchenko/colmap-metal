@@ -13,6 +13,7 @@
 #include "colmap/util/string.h"
 
 #if defined(COLMAP_METAL_ENABLED)
+#include "colmap/feature/sift_extract_metal.h"
 #include "colmap/feature/sift_metal.h"
 #endif
 #if defined(COLMAP_GPU_ENABLED)
@@ -721,6 +722,96 @@ class SiftGPUFeatureExtractor : public FeatureExtractor {
 };
 #endif  // COLMAP_GPU_ENABLED
 
+#if defined(COLMAP_METAL_ENABLED)
+class SiftMetalFeatureExtractor : public FeatureExtractor {
+ public:
+  explicit SiftMetalFeatureExtractor(const FeatureExtractionOptions& options)
+      : options_(options), extractor_(ExtractorOptions(*options.sift)) {
+    THROW_CHECK(options_.Check());
+    if (options_.sift->darkness_adaptivity) {
+      WarnDarknessAdaptivityNotAvailable();
+    }
+  }
+
+  bool Extract(const Bitmap& bitmap,
+               FeatureKeypoints* keypoints,
+               FeatureDescriptors* descriptors) override {
+    THROW_CHECK(bitmap.IsGrey());
+    THROW_CHECK_NOTNULL(keypoints);
+    std::vector<SiftMetalExtractor::Level> levels;
+    if (!extractor_.Extract(bitmap.Width(),
+                            bitmap.Height(),
+                            bitmap.RowMajorData().data(),
+                            descriptors != nullptr,
+                            &levels)) {
+      return false;
+    }
+    // Same selection of the coarsest levels as in the CPU extractor.
+    size_t first_level = 0;
+    size_t num_keypoints = 0;
+    size_t num_features = 0;
+    for (int i = static_cast<int>(levels.size()) - 1; i >= 0; --i) {
+      num_keypoints += levels[i].num_keypoints;
+      num_features += levels[i].features.size();
+      if (num_keypoints >
+          static_cast<size_t>(options_.sift->max_num_features)) {
+        first_level = i;
+        break;
+      }
+    }
+    keypoints->resize(num_features);
+    FeatureDescriptorsFloatData data(descriptors != nullptr ? num_features : 0,
+                                     kSiftDescriptorDim);
+    size_t k = 0;
+    for (size_t i = first_level; i < levels.size(); ++i) {
+      for (const auto& f : levels[i].features) {
+        (*keypoints)[k] = FeatureKeypoint(f.x, f.y, f.sigma, f.angle);
+        if (descriptors != nullptr) {
+          data.row(k) =
+              Eigen::Map<const Eigen::Matrix<float, 1, kSiftDescriptorDim>>(
+                  f.descriptor);
+        }
+        ++k;
+      }
+    }
+    if (descriptors != nullptr) {
+      if (options_.sift->normalization ==
+          SiftExtractionOptions::Normalization::L2) {
+        L2NormalizeFeatureDescriptors(&data);
+      } else if (options_.sift->normalization ==
+                 SiftExtractionOptions::Normalization::L1_ROOT) {
+        L1RootNormalizeFeatureDescriptors(&data);
+      } else {
+        LOG(FATAL_THROW) << "Normalization type not supported";
+      }
+      // Empty histograms (keypoints at the border).
+      data = data.array().isNaN().select(0.0f, data);
+      descriptors->data = TransformVLFeatToUBCFeatureDescriptors(
+          FeatureDescriptorsToUnsignedByte(data));
+      descriptors->type = FeatureExtractorType::SIFT;
+    }
+    return true;
+  }
+
+ private:
+  static SiftMetalExtractor::Options ExtractorOptions(
+      const SiftExtractionOptions& options) {
+    SiftMetalExtractor::Options o;
+    o.num_octaves = options.num_octaves;
+    o.octave_resolution = options.octave_resolution;
+    o.first_octave = options.first_octave;
+    o.peak_threshold = options.peak_threshold;
+    o.edge_threshold = options.edge_threshold;
+    o.max_num_orientations = options.max_num_orientations;
+    o.upright = options.upright;
+    return o;
+  }
+
+  const FeatureExtractionOptions options_;
+  SiftMetalExtractor extractor_;
+};
+#endif  // COLMAP_METAL_ENABLED
+
 }  // namespace
 
 std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
@@ -731,7 +822,10 @@ std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
     LOG(INFO) << "Creating Covariant SIFT CPU feature extractor";
     return CovariantSiftCPUFeatureExtractor::Create(options);
   } else if (options.use_gpu) {
-#if defined(COLMAP_GPU_ENABLED)
+#if defined(COLMAP_METAL_ENABLED)
+    LOG(INFO) << "Creating SIFT Metal feature extractor";
+    return std::make_unique<SiftMetalFeatureExtractor>(options);
+#elif defined(COLMAP_GPU_ENABLED)
     LOG(INFO) << "Creating SIFT GPU feature extractor";
     return SiftGPUFeatureExtractor::Create(options);
 #else

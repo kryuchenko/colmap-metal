@@ -66,7 +66,8 @@ bool FeatureExtractionOptions::RequiresOpenGL() const {
           sift->force_covariant_extractor) {
         return false;
       }
-#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
+#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED) || \
+    defined(COLMAP_METAL_ENABLED)
       return false;
 #else
       return use_gpu;
@@ -106,7 +107,7 @@ bool FeatureExtractionOptions::Check() const {
   CHECK_OPTION_GT(EffMaxImageSize(), 0);
   if (use_gpu) {
     CHECK_OPTION_GT(CSVToVector<int>(gpu_index).size(), 0);
-#if !defined(COLMAP_GPU_ENABLED)
+#if !defined(COLMAP_GPU_ENABLED) && !defined(COLMAP_METAL_ENABLED)
     LOG(ERROR) << "Cannot use GPU feature extraction without CUDA, HIP or "
                   "OpenGL support. Consider setting use_gpu to false.";
     return false;
