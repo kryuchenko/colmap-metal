@@ -46,7 +46,13 @@ namespace colmap {
 namespace mvs {
 
 class ConsistencyGraph;
+#if defined(COLMAP_METAL_ENABLED)
+class PatchMatchMetal;
+using PatchMatchBackend = PatchMatchMetal;
+#else
 class PatchMatchCuda;
+using PatchMatchBackend = PatchMatchCuda;
+#endif
 class Workspace;
 
 // This is a wrapper class around the actual PatchMatchCuda implementation. This
@@ -92,7 +98,7 @@ class PatchMatch {
  private:
   const PatchMatchOptions options_;
   const Problem problem_;
-  std::unique_ptr<PatchMatchCuda> patch_match_cuda_;
+  std::unique_ptr<PatchMatchBackend> patch_match_backend_;
 };
 
 // This thread processes all problems in a workspace. A workspace has the

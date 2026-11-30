@@ -39,6 +39,9 @@
 #include "colmap/util/opengl_utils.h"
 #include "colmap/util/string.h"
 
+#if defined(COLMAP_METAL_ENABLED)
+#include "colmap/feature/sift_metal.h"
+#endif
 #if defined(COLMAP_GPU_ENABLED)
 #include "thirdparty/SiftGPU/SiftGPU.h"
 #if !defined(COLMAP_GUI_ENABLED)
@@ -1306,6 +1309,151 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
   std::shared_ptr<FeatureDescriptorIndex> index2_;
 };
 
+#if defined(COLMAP_METAL_ENABLED)
+
+class SiftMetalFeatureMatcher : public FeatureMatcher {
+ public:
+  explicit SiftMetalFeatureMatcher(const FeatureMatchingOptions& options)
+      : options_(options) {
+    THROW_CHECK(options_.Check());
+  }
+
+  void Match(const Image& image1,
+             const Image& image2,
+             FeatureMatches* matches) override {
+    THROW_CHECK_NOTNULL(matches);
+    ThrowCheckFeatureTypesMatch(image1, image2);
+    matches->clear();
+    Run(image1,
+        image2,
+        SiftMetalMatcher::Mode::kNone,
+        nullptr,
+        nullptr,
+        0.0f,
+        matches);
+  }
+
+  void MatchGuided(const double max_error,
+                   const Image& image1,
+                   const Image& image2,
+                   TwoViewGeometry* two_view_geometry) override {
+    THROW_CHECK_NOTNULL(two_view_geometry);
+    ThrowCheckFeatureTypesMatch(image1, image2, /*check_keypoints=*/true);
+    two_view_geometry->inlier_matches.clear();
+
+    const bool use_E = UseEssentialMatrixForGuidedMatching(*two_view_geometry);
+    const bool use_F =
+        !use_E && two_view_geometry->config == TwoViewGeometry::UNCALIBRATED &&
+        two_view_geometry->F.has_value();
+    const bool use_H =
+        (two_view_geometry->config == TwoViewGeometry::PLANAR ||
+         two_view_geometry->config == TwoViewGeometry::PANORAMIC ||
+         two_view_geometry->config == TwoViewGeometry::PLANAR_OR_PANORAMIC) &&
+        two_view_geometry->H.has_value();
+    if (!use_E && !use_F && !use_H) {
+      return;
+    }
+    const Camera& camera1 = two_view_geometry->camera1.has_value()
+                                ? *two_view_geometry->camera1
+                                : *image1.camera;
+    const Camera& camera2 = two_view_geometry->camera2.has_value()
+                                ? *two_view_geometry->camera2
+                                : *image2.camera;
+    if (use_H) {
+      THROW_CHECK(!camera1.IsSpherical());
+      THROW_CHECK(!camera2.IsSpherical());
+    }
+    const Eigen::Matrix3d M = use_E   ? *two_view_geometry->E
+                              : use_F ? *two_view_geometry->F
+                                      : *two_view_geometry->H;
+    const auto geometry1 = Geometry(camera1, *image1.keypoints, M, use_E, use_H);
+    const auto geometry2 = Geometry(
+        camera2, *image2.keypoints, M.transpose(), use_E, /*dehomogenize=*/false);
+    Run(image1,
+        image2,
+        use_H ? SiftMetalMatcher::Mode::kHomography
+              : SiftMetalMatcher::Mode::kEpipolar,
+        &geometry1,
+        &geometry2,
+        static_cast<float>(max_error * max_error),
+        &two_view_geometry->inlier_matches);
+  }
+
+ private:
+  static std::vector<SiftMetalMatcher::FeatureGeometry> Geometry(
+      const Camera& camera,
+      const FeatureKeypoints& keypoints,
+      const Eigen::Matrix3d& M,
+      const bool use_rays,
+      const bool dehomogenize) {
+    // Zero-initialized entries are rejected (vanishing denominator).
+    std::vector<SiftMetalMatcher::FeatureGeometry> geometry(keypoints.size());
+    for (size_t i = 0; i < keypoints.size(); ++i) {
+      Eigen::Vector3d x(keypoints[i].x, keypoints[i].y, 1.0);
+      Eigen::Matrix3x2d J;
+      J << 1, 0, 0, 1, 0, 0;
+      if (use_rays) {
+        const auto ray_and_jac = camera.CamRayFromImgWithJac(x.head<2>());
+        if (!ray_and_jac) {
+          continue;
+        }
+        x = ray_and_jac->ray;
+        J = ray_and_jac->jacobian;
+      }
+      Eigen::Vector3d line = M * x;
+      if (dehomogenize) {
+        line /= line.z();
+      }
+      for (int k = 0; k < 3; ++k) {
+        geometry[i].x[k] = x(k);
+        geometry[i].j0[k] = J(k, 0);
+        geometry[i].j1[k] = J(k, 1);
+        geometry[i].line[k] = line(k);
+      }
+    }
+    return geometry;
+  }
+
+  void Run(const Image& image1,
+           const Image& image2,
+           const SiftMetalMatcher::Mode mode,
+           const std::vector<SiftMetalMatcher::FeatureGeometry>* geometry1,
+           const std::vector<SiftMetalMatcher::FeatureGeometry>* geometry2,
+           const float max_residual,
+           FeatureMatches* matches) {
+    matcher_.SetDescriptors(0,
+                            image1.image_id,
+                            image1.descriptors->data.data(),
+                            image1.descriptors->data.rows());
+    matcher_.SetDescriptors(1,
+                            image2.image_id,
+                            image2.descriptors->data.data(),
+                            image2.descriptors->data.rows());
+    std::vector<int> matches_1to2, matches_2to1;
+    matcher_.Match(static_cast<float>(options_.sift->max_distance),
+                   static_cast<float>(options_.sift->max_ratio),
+                   options_.sift->cross_check,
+                   mode,
+                   geometry1,
+                   geometry2,
+                   max_residual,
+                   &matches_1to2,
+                   &matches_2to1);
+    for (size_t i1 = 0; i1 < matches_1to2.size(); ++i1) {
+      const int i2 = matches_1to2[i1];
+      if (i2 != -1 && (!options_.sift->cross_check ||
+                       matches_2to1[i2] == static_cast<int>(i1))) {
+        matches->emplace_back(i1, i2);
+      }
+    }
+  }
+
+  const FeatureMatchingOptions options_;
+  SiftMetalMatcher matcher_;
+};
+
+#endif  // COLMAP_METAL_ENABLED
+
 #if defined(COLMAP_GPU_ENABLED)
 
 // Number of floats per feature in the SiftGPU bearing-plus-Jacobian layout:
@@ -1675,7 +1823,10 @@ std::unique_ptr<FeatureMatcher> CreateSiftFeatureMatcher(
     return CreateLightGlueONNXFeatureMatcher(options, options.sift->lightglue);
   } else if (options.type == FeatureMatcherType::SIFT_BRUTEFORCE) {
     if (options.use_gpu) {
-#ifdef COLMAP_GPU_ENABLED
+#if defined(COLMAP_METAL_ENABLED)
+      LOG(INFO) << "Creating SIFT Metal feature matcher";
+      return std::make_unique<SiftMetalFeatureMatcher>(options);
+#elif defined(COLMAP_GPU_ENABLED)
       LOG(INFO) << "Creating SIFT GPU feature matcher";
       return SiftGPUFeatureMatcher::Create(options);
 #else

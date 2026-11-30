@@ -318,3 +318,22 @@ if(HIP_ENABLED)
     )
     set_source_files_properties(gpu_mat_test.cu PROPERTIES LANGUAGE HIP)
 endif()
+
+# Metal support for MVS (patch_match_stereo on Apple GPUs).
+if(METAL_ENABLED)
+    COLMAP_ADD_LIBRARY(
+        NAME colmap_mvs_metal
+        SRCS
+            patch_match.h patch_match.cc
+            patch_match_metal.h patch_match_metal.mm
+            patch_match_metal_shaders.h
+        PUBLIC_LINK_LIBS
+            colmap_mvs
+            colmap_util
+            "-framework Metal"
+            "-framework Foundation"
+    )
+    set_source_files_properties(
+        patch_match_metal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc"
+    )
+endif()

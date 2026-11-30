@@ -38,6 +38,7 @@ option(SIMD_ENABLED "Whether to enable SIMD optimizations" ON)
 option(OPENMP_ENABLED "Whether to enable OpenMP parallelization" ON)
 option(IPO_ENABLED "Whether to enable interprocedural optimization" ON)
 option(CUDA_ENABLED "Whether to enable CUDA, if available" ON)
+option(METAL_ENABLED "Whether to enable Metal PatchMatch stereo on macOS" OFF)
 option(HIP_ENABLED "Whether to enable AMD GPU support via HIP/ROCm" OFF)
 
 if(CUDA_ENABLED AND HIP_ENABLED)
@@ -119,6 +120,18 @@ endif()
 
 project(COLMAP LANGUAGES C CXX)
 
+if(METAL_ENABLED)
+    if(NOT APPLE)
+        message(FATAL_ERROR "METAL_ENABLED requires macOS")
+    endif()
+    if(CUDA_ENABLED OR HIP_ENABLED)
+        message(FATAL_ERROR "METAL_ENABLED excludes CUDA_ENABLED and HIP_ENABLED")
+    endif()
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
 set(COLMAP_VERSION "4.2.1")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -151,6 +164,9 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(COLMAP_FIND_QUIETLY FALSE)
 include(cmake/FindDependencies.cmake)
+if(METAL_ENABLED)
+    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_METAL_ENABLED)
+endif()
 
 ################################################################################
 # Compiler specific configuration

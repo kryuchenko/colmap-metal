@@ -31,9 +31,15 @@
 
 #include "colmap/math/math.h"
 #include "colmap/mvs/consistency_graph.h"
+#if defined(COLMAP_METAL_ENABLED)
+#include "colmap/mvs/patch_match_metal.h"
+#else
 #include "colmap/mvs/patch_match_cuda.h"
+#endif
 #include "colmap/mvs/workspace.h"
+#if !defined(COLMAP_METAL_ENABLED)
 #include "colmap/util/cuda.h"
+#endif
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
@@ -130,27 +136,27 @@ void PatchMatch::Run() {
 
   Check();
 
-  patch_match_cuda_ = std::make_unique<PatchMatchCuda>(options_, problem_);
-  patch_match_cuda_->Run();
+  patch_match_backend_ = std::make_unique<PatchMatchBackend>(options_, problem_);
+  patch_match_backend_->Run();
 }
 
 DepthMap PatchMatch::GetDepthMap() const {
-  return patch_match_cuda_->GetDepthMap();
+  return patch_match_backend_->GetDepthMap();
 }
 
 NormalMap PatchMatch::GetNormalMap() const {
-  return patch_match_cuda_->GetNormalMap();
+  return patch_match_backend_->GetNormalMap();
 }
 
 Mat<float> PatchMatch::GetSelProbMap() const {
-  return patch_match_cuda_->GetSelProbMap();
+  return patch_match_backend_->GetSelProbMap();
 }
 
 ConsistencyGraph PatchMatch::GetConsistencyGraph() const {
   const auto& ref_image = problem_.images->at(problem_.ref_image_idx);
   return ConsistencyGraph(ref_image.GetWidth(),
                           ref_image.GetHeight(),
-                          patch_match_cuda_->GetConsistentImageIdxs());
+                          patch_match_backend_->GetConsistentImageIdxs());
 }
 
 PatchMatchController::PatchMatchController(
@@ -375,7 +381,11 @@ void PatchMatchController::ReadProblems() {
 void PatchMatchController::ReadGpuIndices() {
   gpu_indices_ = CSVToVector<int>(options_.gpu_index);
   if (gpu_indices_.size() == 1 && gpu_indices_[0] == -1) {
+#if defined(COLMAP_METAL_ENABLED)
+    const int num_cuda_devices = GetNumMetalDevices();
+#else
     const int num_cuda_devices = GetNumCudaDevices();
+#endif
     THROW_CHECK_GT(num_cuda_devices, 0);
     gpu_indices_.resize(num_cuda_devices);
     std::iota(gpu_indices_.begin(), gpu_indices_.end(), 0);

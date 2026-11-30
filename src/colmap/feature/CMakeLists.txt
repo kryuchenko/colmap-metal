@@ -71,6 +71,15 @@ COLMAP_ADD_LIBRARY(
         faiss
 )
 
+if(METAL_ENABLED)
+    target_sources(colmap_feature PRIVATE sift_metal.h sift_metal.mm)
+    set_source_files_properties(
+        sift_metal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc"
+    )
+    target_link_libraries(
+        colmap_feature PRIVATE "-framework Metal" "-framework Foundation"
+    )
+endif()
 if(GPU_ENABLED)
     target_link_libraries(colmap_feature PRIVATE colmap_sift_gpu)
     if(NOT GUI_ENABLED)
