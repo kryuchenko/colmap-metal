@@ -303,12 +303,14 @@ struct PatchMatchMetal::Impl {
     }
   }
 
+  // Pixel (c, r) is centered at (c + 0.5, r + 0.5) in the camera models and at
+  // (c, r) here, so the principal points move by half a pixel.
   void InitTransforms(const Image& ref_image) {
     for (int i = 0; i < 4; ++i) {
       K[i][0] = ref_image.GetK()[0];
-      K[i][1] = ref_image.GetK()[2];
+      K[i][1] = ref_image.GetK()[2] - 0.5f;
       K[i][2] = ref_image.GetK()[4];
-      K[i][3] = ref_image.GetK()[5];
+      K[i][3] = ref_image.GetK()[5] - 0.5f;
     }
     // Rotated by 90 degrees.
     std::swap(K[1][0], K[1][2]);
@@ -336,18 +338,19 @@ struct PatchMatchMetal::Impl {
       float* p = poses[i].data();
       for (const int idx : problem.src_image_idxs) {
         const Image& image = problem.images->at(idx);
-        const float k[4] = {image.GetK()[0],
-                            image.GetK()[2],
-                            image.GetK()[4],
-                            image.GetK()[5]};
+        float src_K[9];
+        memcpy(src_K, image.GetK(), sizeof(src_K));
+        src_K[2] -= 0.5f;
+        src_K[5] -= 0.5f;
+        const float k[4] = {src_K[0], src_K[2], src_K[4], src_K[5]};
         memcpy(p, k, sizeof(k));
         float rel_R[9], rel_T[3];
         ComputeRelativePose(R, T, image.GetR(), image.GetT(), rel_R, rel_T);
         memcpy(p + 4, rel_R, sizeof(rel_R));
         memcpy(p + 13, rel_T, sizeof(rel_T));
         ComputeProjectionCenter(rel_R, rel_T, p + 16);
-        ComposeProjectionMatrix(image.GetK(), rel_R, rel_T, p + 19);
-        ComposeInverseProjectionMatrix(image.GetK(), rel_R, rel_T, p + 31);
+        ComposeProjectionMatrix(src_K, rel_R, rel_T, p + 19);
+        ComposeInverseProjectionMatrix(src_K, rel_R, rel_T, p + 31);
         p += kNumTformParams;
       }
       poses_buffer[i] =
